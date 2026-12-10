@@ -1,0 +1,119 @@
+name: Build X-WRT for FastRhino R66S (ext4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "x-wrt release tag to build"
+        required: true
+        default: "26.10_b202612011010"
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.release_tag || '26.10_b202612011010' }}
+
+    steps:
+      - name: Free disk space and install build dependencies
+        run: |
+          set -e
+          sudo rm -rf /usr/share/dotnet /etc/mysql /etc/php /usr/local/lib/android /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get update
+          sudo apt-get -y install build-essential asciidoc binutils bzip2 gawk gettext git \
+            libncurses5-dev libz-dev patch unzip zlib1g-dev lib32gcc-s1 libc6-dev-i386 \
+            subversion flex uglifyjs git-core gcc-multilib p7zip p7zip-full msmtp \
+            libssl-dev texinfo libglib2.0-dev xmlto qemu-utils upx-ucl libelf-dev \
+            autoconf automake libtool autopoint device-tree-compiler file wget python3 \
+            rsync
+          sudo apt-get -y autoremove --purge || true
+          sudo apt-get clean
+          df -h /
+          nproc
+
+      - name: Clone x-wrt source at selected release tag
+        run: |
+          set -e
+          echo "Release tag: $RELEASE_TAG"
+          git clone --depth 1 --branch "$RELEASE_TAG" https://github.com/x-wrt/x-wrt.git x-wrt
+          cd x-wrt && git log -1 --oneline
+
+      - name: Update and install feeds
+        run: |
+          set -e
+          cd x-wrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure - R66S only, ext4 only
+        run: |
+          set -e
+          cd x-wrt
+          cp feeds/x/rom/lede/config.rockchip-armv8 .config
+
+          # Official config ships 13 enabled devices. Disable all of them so the
+          # runner only builds the single device we need (avoids the 6h limit).
+          sed -i -E 's/^(CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_[^=]+)=y$/# \1 is not set/' .config
+          sed -i -E 's/^(CONFIG_TARGET_DEVICE_PACKAGES_rockchip_armv8_DEVICE_[^=]+)=/# \1=/' .config
+
+          # Enable FastRhino R66S (Lunzn, RK3568).
+          sed -i '/CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_lunzn_fastrhino-r66s/d' .config
+          echo 'CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_lunzn_fastrhino-r66s=y' >> .config
+          echo 'CONFIG_TARGET_DEVICE_PACKAGES_rockchip_armv8_DEVICE_lunzn_fastrhino-r66s="kmod-r8169"' >> .config
+
+          # ext4 rootfs only.
+          sed -i 's/^CONFIG_TARGET_ROOTFS_SQUASHFS=y$/# CONFIG_TARGET_ROOTFS_SQUASHFS is not set/' .config
+          sed -i 's/^CONFIG_TARGET_ROOTFS_INITRAMFS=y$/# CONFIG_TARGET_ROOTFS_INITRAMFS is not set/' .config
+          echo 'CONFIG_TARGET_ROOTFS_EXT4FS=y' >> .config
+
+          make defconfig
+          echo "--- enabled devices ---"
+          grep -E '^CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_.*=y' .config || true
+          echo "--- rootfs ---"
+          grep -E '^CONFIG_TARGET_ROOTFS_(EXT4FS|SQUASHFS|INITRAMFS)=' .config || true
+          grep -q '^CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_lunzn_fastrhino-r66s=y' .config
+
+      - name: Download sources
+        run: |
+          set -e
+          cd x-wrt
+          make -j2 download
+
+      - name: Build
+        run: |
+          set -e
+          cd x-wrt
+          make -j2 V=s 2>&1 | tee ../build.log
+
+      - name: Collect R66S ext4 firmware
+        if: success()
+        run: |
+          set -e
+          mkdir -p output
+          find x-wrt/bin/targets/rockchip/armv8 -maxdepth 1 -type f \
+            \( -iname '*r66s*' -o -iname '*fastrhino*' \) -print -exec cp {} output/ \;
+          echo "--- collected ---"
+          ls -lh output
+          test -n "$(ls -A output)" || { echo "No R66S firmware found"; exit 1; }
+          (cd output && sha256sum * > sha256sums.txt)
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xwrt-r66s-ext4-${{ env.RELEASE_TAG }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
+          retention-days: 14
