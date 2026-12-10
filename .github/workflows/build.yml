@@ -10,6 +10,10 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+  actions: read
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -108,6 +112,18 @@ jobs:
           path: output/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish firmware as a public release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="r66s-${RELEASE_TAG}-run${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" output/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "X-WRT R66S ext4 - ${RELEASE_TAG}" \
+            --notes "X-WRT ${RELEASE_TAG} for Lunzn FastRhino R66S (RK3568, rockchip/armv8), ext4 rootfs. Built with GitHub Actions run ${GITHUB_RUN_NUMBER}."
 
       - name: Upload build log
         if: always()
