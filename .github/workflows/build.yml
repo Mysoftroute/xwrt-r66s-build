@@ -7,8 +7,6 @@ on:
         description: "x-wrt release tag to build"
         required: true
         default: "26.10_b202612011010"
-  push:
-    branches: [main]
 
 permissions:
   contents: write
@@ -32,7 +30,10 @@ jobs:
             subversion flex uglifyjs git-core gcc-multilib p7zip p7zip-full msmtp \
             libssl-dev texinfo libglib2.0-dev xmlto qemu-utils upx-ucl libelf-dev \
             autoconf automake libtool autopoint device-tree-compiler file wget python3 \
-            rsync
+            python3-dev python3-setuptools python3-pyelftools swig rsync
+          # Fallback in case the distro package name differs.
+          python3 -c "import elftools" || sudo pip3 install pyelftools
+          python3 -c "import elftools; print('pyelftools OK')"
           sudo apt-get -y autoremove --purge || true
           sudo apt-get clean
           df -h /
