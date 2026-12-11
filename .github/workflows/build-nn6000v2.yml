@@ -20,6 +20,14 @@ jobs:
       RELEASE_TAG: ${{ github.event.inputs.release_tag || '26.10_b202612011010' }}
 
     steps:
+      # The sensor panel lives in this repository (overlay/), so the repo must
+      # be checked out on the runner before the overlay step can copy it.
+      # It has to run before the x-wrt clone: checkout cleans the workspace.
+      - name: Check out this build repository
+        uses: actions/checkout@v4
+        with:
+          path: build-repo
+
       - name: Free disk space and install build dependencies
         run: |
           set -e
@@ -57,8 +65,9 @@ jobs:
           set -e
           # The panel is shipped as a local package rather than patched into
           # luci-mod-status, so a feeds update can never overwrite it.
-          # Each step starts in the workspace root, hence the path below.
-          cp -R overlay/xwrt-sensor-panel x-wrt/package/xwrt-sensor-panel
+          # Each step starts in the workspace root; this repo was checked out
+          # into build-repo/, and x-wrt was cloned into x-wrt/.
+          cp -R build-repo/overlay/xwrt-sensor-panel x-wrt/package/xwrt-sensor-panel
           ls -l x-wrt/package/xwrt-sensor-panel x-wrt/package/xwrt-sensor-panel/files
           sh -n x-wrt/package/xwrt-sensor-panel/files/xwrt-sensor-info
           python3 -c "import json;json.load(open('x-wrt/package/xwrt-sensor-panel/files/luci-xwrt-sensors.json'))"
