@@ -79,17 +79,19 @@ jobs:
           cd x-wrt
           cp feeds/x/rom/lede/config.qualcommax-ipq60xx .config
 
-          # The official config enables 6 devices. Disable all of them so the
+          # The official config enables 8 devices. Disable all of them so the
           # 2-core runner only builds the single device we need (6h limit).
+          # Only the modern symbol form is honoured here: in the official
+          # config the legacy block (CONFIG_TARGET_<target>_<subtarget>_DEVICE_
+          # <name>) is entirely "is not set". Setting the legacy symbol made
+          # kconfig emit "override: TARGET_..._DEVICE_link_nn6000-v2 changes
+          # choice state" and silently drop the whole device selection, so the
+          # previous run ended up building no device at all.
           sed -i -E 's/^(CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' .config
           sed -i -E 's/^(CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_[^=]+)=/# \1=/' .config
-          sed -i -E 's/^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' .config
 
-          # Enable Link NN6000 v2 (Qualcomm IPQ6000, eMMC). Both the legacy and
-          # the modern symbol spelling are set so defconfig keeps it either way.
-          sed -i '/qualcommax_ipq60xx_DEVICE_link_nn6000-v2/d' .config
+          # Enable Link NN6000 v2 (Qualcomm IPQ6000, eMMC) - modern symbol only.
           echo 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' >> .config
-          echo 'CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' >> .config
 
           # Extra packages for this device. Kept moderate on purpose: the
           # official per-device lists pull in aria2/ksmbd/printer stacks that
@@ -115,7 +117,20 @@ jobs:
           grep -E 'CONFIG_PACKAGE_ipq-wifi-link_nn6000' .config || true
           echo "--- sensor panel ---"
           grep -E '^CONFIG_PACKAGE_xwrt-sensor-panel=' .config || true
-          grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' .config
+          # Fail loudly with diagnostics instead of compiling an empty target.
+          if ! grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' .config; then
+            echo "=== ERROR: defconfig dropped the device selection ==="
+            echo "--- nn6000 lines ---"
+            grep -n 'nn6000' .config || true
+            echo "--- any enabled device ---"
+            grep -nE '^CONFIG_TARGET_DEVICE_.*=y' .config | head -20 || true
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_PACKAGE_ipq-wifi-link_nn6000=y' .config; then
+            echo "=== ERROR: WiFi calibration package was not selected ==="
+            grep -n 'ipq-wifi' .config || true
+            exit 1
+          fi
           grep -q '^CONFIG_PACKAGE_xwrt-sensor-panel=y' .config
 
       - name: Download sources
