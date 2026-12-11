@@ -126,9 +126,12 @@ jobs:
             grep -nE '^CONFIG_TARGET_DEVICE_.*=y' .config | head -20 || true
             exit 1
           fi
-          if ! grep -q '^CONFIG_PACKAGE_ipq-wifi-link_nn6000=y' .config; then
+          # The WiFi calibration package is selected as a module (=m) for every
+          # device in the official config; it is still installed into the image
+          # at packaging time, so =y and =m are both acceptable here.
+          if ! grep -qE '^CONFIG_PACKAGE_ipq-wifi-link_nn6000=(y|m)' .config; then
             echo "=== ERROR: WiFi calibration package was not selected ==="
-            grep -n 'ipq-wifi' .config || true
+            grep -n 'ipq-wifi-link_nn6000' .config || true
             exit 1
           fi
           grep -q '^CONFIG_PACKAGE_xwrt-sensor-panel=y' .config
