@@ -1,0 +1,103 @@
+#!/bin/sh
+# xwrt-sensor-info - read-only collector for the LuCI overview panel.
+#
+# Prints a single JSON object on stdout:
+#   freq_khz     current CPU frequency per core, in kHz (may be empty)
+#   cpuinfo_mhz  fallback frequency from /proc/cpuinfo, in MHz
+#   sensors      [{ name, cat, celsius }] with cat in cpu|wifi|nss|other
+#   stat         the first 8 numeric fields of /proc/stat's aggregate cpu line
+#
+# The caller derives CPU usage from two consecutive `stat` samples, so this
+# script stays stateless and safe to run concurrently. No arguments are read.
+
+esc() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# ---- CPU frequency ------------------------------------------------------
+freqs=""
+for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do
+	[ -r "$f" ] || continue
+	v=$(cat "$f" 2>/dev/null)
+	case "$v" in
+		''|*[!0-9]*) continue ;;
+	esac
+	freqs="${freqs:+$freqs,}$v"
+done
+
+cpuinfo_mhz=$(sed -n 's/^cpu MHz[[:space:]]*:[[:space:]]*\([0-9.]*\).*/\1/p' \
+	/proc/cpuinfo 2>/dev/null | head -n 1)
+
+# ---- Temperature sensors ------------------------------------------------
+sensors=""
+
+add_sensor() {
+	# $1 name, $2 category, $3 millidegrees Celsius
+	case "$3" in
+		''|*[!0-9-]*) return 0 ;;
+	esac
+	c=$(awk -v m="$3" 'BEGIN { printf "%.1f", m / 1000 }')
+	sensors="${sensors:+$sensors,}{\"name\":\"$(esc "$1")\",\"cat\":\"$2\",\"celsius\":$c}"
+}
+
+classify() {
+	# $1 sensor or driver name, $2 device path
+	n=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr '_' '-')
+	d=$(printf '%s' "$2" | tr 'A-Z' 'a-z')
+	case "$n" in
+		*wcss*|*wifi*|*wlan*|*iwlwifi*|*ath10k-hwmon*|*ath11k-hwmon*)
+			echo wifi; return 0 ;;
+		*nss*)
+			echo nss; return 0 ;;
+		*cpu*|*cpuss*|*cluster*|*bigcore*|*littlecore*|*coretemp*|\
+		*k10temp*|*k8temp*|*soc*|*tsens*)
+			echo cpu; return 0 ;;
+	esac
+	case "$d" in
+		*/ieee80211/*)
+			echo wifi; return 0 ;;
+	esac
+	echo other
+}
+
+# hwmon first: it exposes labels and lets us skip thermal zones it already covers.
+covered=""
+for h in /sys/class/hwmon/hwmon*; do
+	[ -d "$h" ] || continue
+	name=$(cat "$h/name" 2>/dev/null)
+	dev=$(readlink -f "$h/device" 2>/dev/null || echo "$h")
+	for t in "$h"/temp*_input; do
+		[ -r "$t" ] || continue
+		base=${t%_input}
+		[ "$(cat "${base}_fault" 2>/dev/null)" = "1" ] && continue
+		label=$(cat "${base}_label" 2>/dev/null)
+		lbl="${name:-hwmon}"
+		[ -n "$label" ] && lbl="${name:-hwmon} / $label"
+		add_sensor "$lbl" "$(classify "${name:-hwmon}" "$dev")" "$(cat "$t" 2>/dev/null)"
+		covered="$covered $dev"
+	done
+done
+
+for z in /sys/class/thermal/thermal_zone*; do
+	[ -d "$z" ] || continue
+	[ -r "$z/temp" ] || continue
+	dev=$(readlink -f "$z" 2>/dev/null || echo "$z")
+	case "$covered" in
+		*" $dev"*) continue ;;
+	esac
+	type=$(cat "$z/type" 2>/dev/null)
+	add_sensor "${type:-thermal}" "$(classify "${type:-thermal}" "$dev")" \
+		"$(cat "$z/temp" 2>/dev/null)"
+done
+
+# ---- CPU jiffies -------------------------------------------------------
+# Always emit exactly 8 fields; older kernels omit steal, which must not
+# produce a trailing comma and break the JSON array.
+stat=$(awk '/^cpu / {
+	for (i = 2; i <= 9; i++)
+		printf "%s%s", (i > 2 ? "," : ""), ($i == "" ? 0 : $i);
+	exit
+}' /proc/stat 2>/dev/null)
+
+printf '{"freq_khz":[%s],"cpuinfo_mhz":"%s","sensors":[%s],"stat":[%s]}\n' \
+	"$freqs" "$cpuinfo_mhz" "$sensors" "$stat"

@@ -1,0 +1,164 @@
+name: Build X-WRT for Link NN6000 v2
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "x-wrt release tag to build"
+        required: true
+        default: "26.10_b202612011010"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.release_tag || '26.10_b202612011010' }}
+
+    steps:
+      - name: Free disk space and install build dependencies
+        run: |
+          set -e
+          sudo rm -rf /usr/share/dotnet /etc/mysql /etc/php /usr/local/lib/android /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get update
+          sudo apt-get -y install build-essential asciidoc binutils bzip2 gawk gettext git \
+            libncurses5-dev libz-dev patch unzip zlib1g-dev lib32gcc-s1 libc6-dev-i386 \
+            subversion flex uglifyjs git-core gcc-multilib p7zip p7zip-full msmtp \
+            libssl-dev texinfo libglib2.0-dev xmlto qemu-utils upx-ucl libelf-dev \
+            autoconf automake libtool autopoint device-tree-compiler file wget python3 \
+            python3-dev python3-setuptools python3-pyelftools swig rsync
+          python3 -c "import elftools" || sudo pip3 install pyelftools
+          python3 -c "import elftools; print('pyelftools OK')"
+          sudo apt-get -y autoremove --purge || true
+          sudo apt-get clean
+          df -h /
+          nproc
+
+      - name: Clone x-wrt source at selected release tag
+        run: |
+          set -e
+          echo "Release tag: $RELEASE_TAG"
+          git clone --depth 1 --branch "$RELEASE_TAG" https://github.com/x-wrt/x-wrt.git x-wrt
+          cd x-wrt && git log -1 --oneline
+
+      - name: Update and install feeds
+        run: |
+          set -e
+          cd x-wrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Add CPU/temperature overview panel package
+        run: |
+          set -e
+          # The panel is shipped as a local package rather than patched into
+          # luci-mod-status, so a feeds update can never overwrite it.
+          # Each step starts in the workspace root, hence the path below.
+          cp -R overlay/xwrt-sensor-panel x-wrt/package/xwrt-sensor-panel
+          ls -l x-wrt/package/xwrt-sensor-panel x-wrt/package/xwrt-sensor-panel/files
+          sh -n x-wrt/package/xwrt-sensor-panel/files/xwrt-sensor-info
+          python3 -c "import json;json.load(open('x-wrt/package/xwrt-sensor-panel/files/luci-xwrt-sensors.json'))"
+          echo "overlay package staged"
+
+      - name: Configure - NN6000 v2 only
+        run: |
+          set -e
+          cd x-wrt
+          cp feeds/x/rom/lede/config.qualcommax-ipq60xx .config
+
+          # The official config enables 6 devices. Disable all of them so the
+          # 2-core runner only builds the single device we need (6h limit).
+          sed -i -E 's/^(CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' .config
+          sed -i -E 's/^(CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_[^=]+)=/# \1=/' .config
+          sed -i -E 's/^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' .config
+
+          # Enable Link NN6000 v2 (Qualcomm IPQ6000, eMMC). Both the legacy and
+          # the modern symbol spelling are set so defconfig keeps it either way.
+          sed -i '/qualcommax_ipq60xx_DEVICE_link_nn6000-v2/d' .config
+          echo 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' >> .config
+          echo 'CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' >> .config
+
+          # Extra packages for this device. Kept moderate on purpose: the
+          # official per-device lists pull in aria2/ksmbd/printer stacks that
+          # would blow past the 6h runner limit on 2 cores. WiFi calibration
+          # (ipq-wifi-link_nn6000) plus the usual LuCI/network set is kept.
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_link_nn6000-v2="ath11k-firmware-ipq6018 ipq-wifi-link_nn6000 block-mount ca-bundle curl ethtool fdisk kmod-fs-ext4 kmod-fs-f2fs kmod-fs-vfat kmod-scsi-core kmod-usb-storage kmod-usb-storage-extras kmod-usb2 kmod-usb-ehci kmod-usb-net kmod-usb-net-rtl8152 kmod-usb-net-asix-ax88179 kmod-usb-serial-option kmod-usb-serial-qualcomm kmod-usb-wdm luci-i18n-base-zh-cn luci-i18n-dashboard-zh-cn luci-i18n-firewall-zh-cn luci-theme-argon r8152-firmware usbutils wget-ssl wpad-openssl wsdd2"
+          EOF
+
+          # Keep the official rootfs selection for this eMMC target (squashfs
+          # + initramfs). ext4 is intentionally NOT enabled: NN6000 v2 boots
+          # from eMMC and the upstream image recipe targets squashfs.
+
+          # Overview panel: CPU frequency, CPU/Wi-Fi temperature, CPU usage.
+          echo 'CONFIG_PACKAGE_xwrt-sensor-panel=y' >> .config
+
+          make defconfig
+          echo "--- enabled devices ---"
+          grep -E '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_.*=y' .config || true
+          echo "--- rootfs ---"
+          grep -E '^CONFIG_TARGET_ROOTFS_(EXT4FS|SQUASHFS|INITRAMFS)=' .config || true
+          echo "--- wifi calibration package ---"
+          grep -E 'CONFIG_PACKAGE_ipq-wifi-link_nn6000' .config || true
+          echo "--- sensor panel ---"
+          grep -E '^CONFIG_PACKAGE_xwrt-sensor-panel=' .config || true
+          grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=y' .config
+          grep -q '^CONFIG_PACKAGE_xwrt-sensor-panel=y' .config
+
+      - name: Download sources
+        run: |
+          set -e
+          cd x-wrt
+          make -j2 download
+
+      - name: Build
+        run: |
+          set -e
+          cd x-wrt
+          make -j2 V=s 2>&1 | tee ../build.log
+
+      - name: Collect NN6000 v2 firmware
+        if: success()
+        run: |
+          set -e
+          mkdir -p output
+          find x-wrt/bin/targets/qualcommax/ipq60xx -maxdepth 1 -type f \
+            -iname '*nn6000*' -print -exec cp {} output/ \;
+          echo "--- collected ---"
+          ls -lh output
+          test -n "$(ls -A output)" || { echo "No NN6000 firmware found"; exit 1; }
+          (cd output && sha256sum * > sha256sums.txt)
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xwrt-nn6000v2-${{ env.RELEASE_TAG }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish firmware as a public release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="nn6000v2-${RELEASE_TAG}-run${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" output/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "X-WRT Link NN6000 v2 - ${RELEASE_TAG}" \
+            --notes "X-WRT ${RELEASE_TAG} for Link NN6000 v2 (Qualcomm IPQ6000, qualcommax/ipq60xx), squashfs rootfs. Built with GitHub Actions run ${GITHUB_RUN_NUMBER}."
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
+          retention-days: 14

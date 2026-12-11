@@ -1,0 +1,10 @@
+{
+	"luci-xwrt-sensors": {
+		"description": "Grant read-only access to CPU frequency and temperature sensors",
+		"read": {
+			"file": {
+				"/usr/libexec/xwrt-sensor-info": [ "exec" ]
+			}
+		}
+	}
+}
