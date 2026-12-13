@@ -62,7 +62,6 @@ jobs:
       - name: Stage Redmi AX5 device port and overview panel
         run: |
           set -e
-          cd ..
           # X-WRT upstream does not ship Device/redmi_ax5. Append the ImmortalWrt
           # derived definition and its DTS files (WiFi node removed).
           cat build-repo/overlay/redmi-ax5/device.mk \
