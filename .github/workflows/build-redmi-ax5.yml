@@ -1,0 +1,190 @@
+name: Build X-WRT for Redmi AX5 (no WiFi + live overview panel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "x-wrt release tag to build"
+        required: true
+        default: "26.10_b202612011010"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.release_tag || '26.10_b202612011010' }}
+
+    steps:
+      # The overlays live in this repository, so check it out before cloning
+      # x-wrt: actions/checkout cleans the workspace.
+      - name: Check out this build repository
+        uses: actions/checkout@v4
+        with:
+          path: build-repo
+
+      - name: Free disk space and install build dependencies
+        run: |
+          set -e
+          sudo rm -rf /usr/share/dotnet /etc/mysql /usr/local/lib/android /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get update
+          sudo apt-get -y install build-essential asciidoc binutils bzip2 gawk gettext git \
+            libncurses5-dev libz-dev patch unzip zlib1g-dev lib32gcc-s1 libc6-dev-i386 \
+            subversion flex uglifyjs git-core gcc-multilib p7zip p7zip-full msmtp \
+            libssl-dev texinfo libglib2.0-dev xmlto qemu-utils upx-ucl libelf-dev \
+            autoconf automake libtool autopoint device-tree-compiler file wget python3 \
+            python3-dev python3-setuptools python3-pyelftools swig rsync
+          python3 -c "import elftools" || sudo pip3 install pyelftools
+          python3 -c "import elftools; print('pyelftools OK')"
+          sudo apt-get -y autoremove --purge || true
+          sudo apt-get clean
+          df -h /
+          nproc
+
+      - name: Clone x-wrt source at selected release tag
+        run: |
+          set -e
+          echo "Release tag: $RELEASE_TAG"
+          git clone --depth 1 --branch "$RELEASE_TAG" https://github.com/x-wrt/x-wrt.git x-wrt
+          cd x-wrt && git log -1 --oneline
+
+      - name: Update and install feeds
+        run: |
+          set -e
+          cd x-wrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Stage Redmi AX5 device port and overview panel
+        run: |
+          set -e
+          cd ..
+          # X-WRT upstream does not ship Device/redmi_ax5. Append the ImmortalWrt
+          # derived definition and its DTS files (WiFi node removed).
+          cat build-repo/overlay/redmi-ax5/device.mk \
+            >> x-wrt/target/linux/qualcommax/image/ipq60xx.mk
+          cp build-repo/overlay/redmi-ax5/dts/*.dts \
+            build-repo/overlay/redmi-ax5/dts/*.dtsi \
+            x-wrt/target/linux/qualcommax/dts/
+
+          # Local package: CPU frequency/temperature/usage + per-interface traffic.
+          # Installed as a package so feeds update can never overwrite it.
+          cp -R build-repo/overlay/xwrt-sensor-panel x-wrt/package/xwrt-sensor-panel
+          sh -n x-wrt/package/xwrt-sensor-panel/files/xwrt-sensor-info
+          python3 -c "import json;json.load(open('x-wrt/package/xwrt-sensor-panel/files/luci-xwrt-sensors.json'))"
+          echo "--- staged device ---"
+          tail -n 15 x-wrt/target/linux/qualcommax/image/ipq60xx.mk
+          echo "--- staged dts ---"
+          ls -l x-wrt/target/linux/qualcommax/dts/ipq6000-ax5.dts
+          echo "--- staged panel ---"
+          ls -l x-wrt/package/xwrt-sensor-panel/files
+
+      - name: Configure - Redmi AX5 only, no WiFi
+        run: |
+          set -e
+          cd x-wrt
+          cp feeds/x/rom/lede/config.qualcommax-ipq60xx .config
+
+          # Only the modern device symbol form is honoured. The legacy form
+          # still exists in Kconfig and setting it drops the whole selection
+          # ("override: ... changes choice state"), so never set it here.
+          sed -i -E 's/^(CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' .config
+          sed -i -E 's/^(CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_[^=]+)=/# \1=/' .config
+
+          echo 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_redmi_ax5=y' >> .config
+
+          # No WiFi calibration/firmware package in the device package list.
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_redmi_ax5="block-mount ca-bundle curl ethtool luci-i18n-base-zh-cn luci-i18n-dashboard-zh-cn luci-i18n-firewall-zh-cn luci-theme-argon wget-ssl"
+          CONFIG_PACKAGE_xwrt-sensor-panel=y
+          EOF
+
+          # Remove the WiFi stack. Keep libiwinfo + rpcd-mod-iwinfo: luci-mod-status
+          # hard-depends on them, and they are harmless without WiFi hardware.
+          sed -i -E 's/^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|ath[0-9]*-firmware[^=]*|ipq-wifi-[^=]*|wpad[^=]*|hostapd[^=]*|wifi-scripts|wireless-tools|iw|iwinfo|regdb|luci-i18n-wireless-[^=]*|luci-app-wifi[^=]*|wifitoggle)=[ym]$/# \1 is not set/' .config
+
+          make defconfig
+
+          echo "--- enabled devices ---"
+          grep -E '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_.*=y' .config || true
+          echo "--- rootfs ---"
+          grep -E '^CONFIG_TARGET_ROOTFS_(EXT4FS|SQUASHFS|INITRAMFS)=' .config || true
+          echo "--- panel ---"
+          grep -E '^CONFIG_PACKAGE_xwrt-sensor-panel=' .config || true
+          echo "--- luci deps kept ---"
+          grep -E '^CONFIG_PACKAGE_(luci-mod-status|libiwinfo|rpcd-mod-iwinfo)=' .config || true
+          echo "--- remaining wifi packages ---"
+          grep -E '^CONFIG_PACKAGE_.*(ath|wifi|wpad|hostapd|mac80211|wireless-tools|iwinfo|iw|regdb)=' .config || true
+
+          if ! grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_redmi_ax5=y' .config; then
+            echo "=== ERROR: defconfig dropped redmi_ax5 ==="
+            grep -n 'ax5' .config || true
+            exit 1
+          fi
+          grep -q '^CONFIG_PACKAGE_xwrt-sensor-panel=y' .config || {
+            echo "=== ERROR: sensor panel not enabled ==="; exit 1; }
+          grep -qE '^CONFIG_PACKAGE_luci-mod-status=y' .config || {
+            echo "=== ERROR: luci-mod-status was dropped ==="; exit 1; }
+          if grep -qE '^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|wpad[^=]*|hostapd[^=]*|ipq-wifi-[^=]*|wifi-scripts|ath[0-9]*-firmware[^=]*)=[ym]$' .config; then
+            echo "=== ERROR: WiFi packages still enabled ==="
+            grep -E '^CONFIG_PACKAGE_.*(ath|wifi|wpad|hostapd|mac80211)=' .config || true
+            exit 1
+          fi
+
+      - name: Download sources
+        run: |
+          set -e
+          cd x-wrt
+          make -j2 download
+
+      - name: Build
+        run: |
+          set -e
+          cd x-wrt
+          make -j2 V=s 2>&1 | tee ../build.log
+
+      - name: Collect Redmi AX5 firmware
+        if: success()
+        run: |
+          set -e
+          mkdir -p output
+          find x-wrt/bin/targets/qualcommax/ipq60xx -maxdepth 1 -type f \
+            -iname '*ax5*' -print -exec cp {} output/ \;
+          echo "--- collected ---"
+          ls -lh output
+          test -n "$(ls -A output)" || { echo "No AX5 firmware found"; exit 1; }
+          (cd output && sha256sum * > sha256sums.txt)
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xwrt-redmi-ax5-${{ env.RELEASE_TAG }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish firmware as a public release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="ax5-${RELEASE_TAG}-run${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" output/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "X-WRT Redmi AX5 - ${RELEASE_TAG} (no WiFi, live overview)" \
+            --notes "X-WRT ${RELEASE_TAG} for Redmi AX5 (IPQ6000, qualcommax/ipq60xx). WiFi stack removed; LuCI overview shows live CPU usage/temperature/frequency and per-interface rx/tx traffic. Built with GitHub Actions run ${GITHUB_RUN_NUMBER}."
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-ax5
+          path: build.log
+          if-no-files-found: warn
+          retention-days: 14
