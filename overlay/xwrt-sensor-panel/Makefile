@@ -7,7 +7,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=xwrt-sensor-panel
-PKG_VERSION:=1.0
+PKG_VERSION:=1.1
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=X-WRT build overlay
@@ -17,14 +17,14 @@ include $(INCLUDE_DIR)/package.mk
 define Package/xwrt-sensor-panel
   SECTION:=luci
   CATEGORY:=LuCI
-  TITLE:=Overview panel for CPU frequency, temperature and usage
+  TITLE:=Overview panel for CPU status and live network traffic
   DEPENDS:=+luci-base +luci-mod-status
   PKGARCH:=all
 endef
 
 define Package/xwrt-sensor-panel/description
-  Adds a panel to the LuCI overview page showing real-time CPU frequency,
-  CPU temperature, Wi-Fi temperature and CPU usage.
+  Adds a panel to the LuCI overview page showing real-time CPU usage,
+  CPU temperature, CPU frequency and per-interface rx/tx traffic.
 endef
 
 define Build/Prepare
