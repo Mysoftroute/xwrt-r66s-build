@@ -105,7 +105,10 @@ jobs:
           # Remove the WiFi stack. Keep libiwinfo + rpcd-mod-iwinfo: luci-mod-status
           # hard-depends on them. iw/iwinfo CLI and wireless-regdb are harmless
           # without WiFi hardware and may be pulled back in by dependencies.
-          WIFI_PAT='s/^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|ath[^=]*firmware[^=]*|ipq-wifi-[^=]*|wpad[^=]*|hostapd[^=]*|wifi-scripts|wireless-tools|luci-i18n-wireless-[^=]*|luci-app-wifi[^=]*|wifitoggle)=[ym]$/# \1 is not set/'
+          # kmod-qcom-qmi-helpers is built from the mac80211 backports tree and
+          # fails in this release (missing qmi_helpers.ko); it also drags the
+          # whole WiFi stack back in. Not needed on this device.
+          WIFI_PAT='s/^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|ath[^=]*firmware[^=]*|ipq-wifi-[^=]*|wpad[^=]*|hostapd[^=]*|wifi-scripts|wireless-tools|kmod-qcom-qmi-helpers|kmod-qmi-wwan-q|kmod-usb-net-qmi-wwan|luci-i18n-wireless-[^=]*|luci-app-wifi[^=]*|wifitoggle)=[ym]$/# \1 is not set/'
           sed -i -E "$WIFI_PAT" .config
 
           make defconfig
@@ -133,7 +136,7 @@ jobs:
             echo "=== ERROR: sensor panel not enabled ==="; exit 1; }
           grep -qE '^CONFIG_PACKAGE_luci-mod-status=y' .config || {
             echo "=== ERROR: luci-mod-status was dropped ==="; exit 1; }
-          if grep -qE '^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|wpad[^=]*|hostapd[^=]*|ipq-wifi-[^=]*|wifi-scripts|wireless-tools|ath[^=]*firmware[^=]*)=[ym]$' .config; then
+          if grep -qE '^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|wpad[^=]*|hostapd[^=]*|ipq-wifi-[^=]*|wifi-scripts|wireless-tools|kmod-qcom-qmi-helpers|kmod-qmi-wwan-q|kmod-usb-net-qmi-wwan|ath[^=]*firmware[^=]*)=[ym]$' .config; then
             echo "=== ERROR: WiFi packages still enabled ==="
             grep -E '^CONFIG_PACKAGE_(kmod-ath|kmod-mac80211|kmod-cfg80211|wpad|hostapd|ipq-wifi-|wifi-scripts|wireless-tools|ath[^=]*firmware)' .config || true
             exit 1
@@ -147,7 +150,7 @@ jobs:
 
       - name: Build
         run: |
-          set -e
+          set -eo pipefail
           cd x-wrt
           make -j2 V=s 2>&1 | tee ../build.log
 
