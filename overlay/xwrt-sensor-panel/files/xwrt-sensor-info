@@ -6,9 +6,11 @@
 #   cpuinfo_mhz  fallback frequency from /proc/cpuinfo, in MHz
 #   sensors      [{ name, cat, celsius }] with cat in cpu|wifi|nss|other
 #   stat         the first 8 numeric fields of /proc/stat's aggregate cpu line
+#   net          [{ name, rx, tx }] byte counters from /proc/net/dev
 #
-# The caller derives CPU usage from two consecutive `stat` samples, so this
-# script stays stateless and safe to run concurrently. No arguments are read.
+# The caller derives CPU usage and per-interface traffic from two consecutive
+# samples, so this script stays stateless and safe to run concurrently.
+# No arguments are read.
 
 esc() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -25,21 +27,11 @@ for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do
 	freqs="${freqs:+$freqs,}$v"
 done
 
-cpuinfo_mhz=$(sed -n 's/^cpu MHz[[:space:]]*:[[:space:]]*\([0-9.]*\).*/\1/p' \
-	/proc/cpuinfo 2>/dev/null | head -n 1)
+# Fallback used when scaling_cur_freq is unavailable.
+cpuinfo_mhz=$(awk -F: '/^cpu MHz/ { gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit }' \
+	/proc/cpuinfo 2>/dev/null)
 
-# ---- Temperature sensors ------------------------------------------------
-sensors=""
-
-add_sensor() {
-	# $1 name, $2 category, $3 millidegrees Celsius
-	case "$3" in
-		''|*[!0-9-]*) return 0 ;;
-	esac
-	c=$(awk -v m="$3" 'BEGIN { printf "%.1f", m / 1000 }')
-	sensors="${sensors:+$sensors,}{\"name\":\"$(esc "$1")\",\"cat\":\"$2\",\"celsius\":$c}"
-}
-
+# ---- Temperatures -------------------------------------------------------
 classify() {
 	# $1 sensor or driver name, $2 device path
 	n=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr '_' '-')
@@ -60,7 +52,12 @@ classify() {
 	echo other
 }
 
-# hwmon first: it exposes labels and lets us skip thermal zones it already covers.
+add_sensor() {
+	c=$(awk -v m="$2" 'BEGIN { printf "%.1f", m / 1000 }')
+	sensors="${sensors:+$sensors,}{\"name\":\"$(esc "$1")\",\"cat\":\"$3\",\"celsius\":$c}"
+}
+
+sensors=""
 covered=""
 for h in /sys/class/hwmon/hwmon*; do
 	[ -d "$h" ] || continue
@@ -73,7 +70,8 @@ for h in /sys/class/hwmon/hwmon*; do
 		label=$(cat "${base}_label" 2>/dev/null)
 		lbl="${name:-hwmon}"
 		[ -n "$label" ] && lbl="${name:-hwmon} / $label"
-		add_sensor "$lbl" "$(classify "${name:-hwmon}" "$dev")" "$(cat "$t" 2>/dev/null)"
+		add_sensor "$lbl" "$(cat "$t" 2>/dev/null)" \
+			"$(classify "${name:-hwmon}" "$dev")"
 		covered="$covered $dev"
 	done
 done
@@ -86,8 +84,8 @@ for z in /sys/class/thermal/thermal_zone*; do
 		*" $dev"*) continue ;;
 	esac
 	type=$(cat "$z/type" 2>/dev/null)
-	add_sensor "${type:-thermal}" "$(classify "${type:-thermal}" "$dev")" \
-		"$(cat "$z/temp" 2>/dev/null)"
+	add_sensor "${type:-thermal}" "$(cat "$z/temp" 2>/dev/null)" \
+		"$(classify "${type:-thermal}" "$dev")"
 done
 
 # ---- CPU jiffies -------------------------------------------------------
@@ -99,5 +97,22 @@ stat=$(awk '/^cpu / {
 	exit
 }' /proc/stat 2>/dev/null)
 
-printf '{"freq_khz":[%s],"cpuinfo_mhz":"%s","sensors":[%s],"stat":[%s]}\n' \
-	"$freqs" "$cpuinfo_mhz" "$sensors" "$stat"
+# ---- Network byte counters ---------------------------------------------
+# /proc/net/dev: "<iface>:" followed by 8 receive fields then 8 transmit
+# fields. Field 1 is rx_bytes and field 9 is tx_bytes.
+net=""
+while read -r iface rest; do
+	case "$iface" in
+		''|*:) continue ;;
+	esac
+	iface=${iface%:}
+	r=$(printf '%s\n' "$rest" | awk '{ print $1 }')
+	t=$(printf '%s\n' "$rest" | awk '{ print $9 }')
+	case "${r}${t}" in
+		''|*[!0-9]*) continue ;;
+	esac
+	net="${net:+$net,}{\"name\":\"$(esc "$iface")\",\"rx\":$r,\"tx\":$t}"
+done < /proc/net/dev 2>/dev/null
+
+printf '{"freq_khz":[%s],"cpuinfo_mhz":"%s","sensors":[%s],"stat":[%s],"net":[%s]}\n' \
+	"$freqs" "$cpuinfo_mhz" "$sensors" "$stat" "$net"
