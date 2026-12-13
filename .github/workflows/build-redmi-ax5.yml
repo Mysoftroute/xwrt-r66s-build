@@ -103,10 +103,15 @@ jobs:
           EOF
 
           # Remove the WiFi stack. Keep libiwinfo + rpcd-mod-iwinfo: luci-mod-status
-          # hard-depends on them, and they are harmless without WiFi hardware.
-          sed -i -E 's/^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|ath[0-9]*-firmware[^=]*|ipq-wifi-[^=]*|wpad[^=]*|hostapd[^=]*|wifi-scripts|wireless-tools|iw|iwinfo|regdb|luci-i18n-wireless-[^=]*|luci-app-wifi[^=]*|wifitoggle)=[ym]$/# \1 is not set/' .config
+          # hard-depends on them. iw/iwinfo CLI and wireless-regdb are harmless
+          # without WiFi hardware and may be pulled back in by dependencies.
+          WIFI_PAT='s/^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|ath[^=]*firmware[^=]*|ipq-wifi-[^=]*|wpad[^=]*|hostapd[^=]*|wifi-scripts|wireless-tools|luci-i18n-wireless-[^=]*|luci-app-wifi[^=]*|wifitoggle)=[ym]$/# \1 is not set/'
+          sed -i -E "$WIFI_PAT" .config
 
           make defconfig
+          # defconfig can re-enable symbols through dependencies (e.g. ath11k
+          # firmware pulls back kmod-ath); strip the WiFi stack again afterwards.
+          sed -i -E "$WIFI_PAT" .config
 
           echo "--- enabled devices ---"
           grep -E '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_.*=y' .config || true
@@ -117,7 +122,7 @@ jobs:
           echo "--- luci deps kept ---"
           grep -E '^CONFIG_PACKAGE_(luci-mod-status|libiwinfo|rpcd-mod-iwinfo)=' .config || true
           echo "--- remaining wifi packages ---"
-          grep -E '^CONFIG_PACKAGE_.*(ath|wifi|wpad|hostapd|mac80211|wireless-tools|iwinfo|iw|regdb)=' .config || true
+          grep -E '^CONFIG_PACKAGE_(kmod-ath|kmod-mac80211|kmod-cfg80211|wpad|hostapd|ipq-wifi-|wifi-scripts|wireless-tools|ath[^=]*firmware)' .config || true
 
           if ! grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_redmi_ax5=y' .config; then
             echo "=== ERROR: defconfig dropped redmi_ax5 ==="
@@ -128,9 +133,9 @@ jobs:
             echo "=== ERROR: sensor panel not enabled ==="; exit 1; }
           grep -qE '^CONFIG_PACKAGE_luci-mod-status=y' .config || {
             echo "=== ERROR: luci-mod-status was dropped ==="; exit 1; }
-          if grep -qE '^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|wpad[^=]*|hostapd[^=]*|ipq-wifi-[^=]*|wifi-scripts|ath[0-9]*-firmware[^=]*)=[ym]$' .config; then
+          if grep -qE '^CONFIG_PACKAGE_(kmod-ath[^=]*|kmod-mac80211|kmod-cfg80211|wpad[^=]*|hostapd[^=]*|ipq-wifi-[^=]*|wifi-scripts|wireless-tools|ath[^=]*firmware[^=]*)=[ym]$' .config; then
             echo "=== ERROR: WiFi packages still enabled ==="
-            grep -E '^CONFIG_PACKAGE_.*(ath|wifi|wpad|hostapd|mac80211)=' .config || true
+            grep -E '^CONFIG_PACKAGE_(kmod-ath|kmod-mac80211|kmod-cfg80211|wpad|hostapd|ipq-wifi-|wifi-scripts|wireless-tools|ath[^=]*firmware)' .config || true
             exit 1
           fi
 
